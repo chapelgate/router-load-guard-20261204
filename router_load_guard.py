@@ -19,9 +19,9 @@ import re
 import sys
 import time
 from collections import Counter
-from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from typing import Optional
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "repo"))
 from admission_queue import (
@@ -29,6 +29,8 @@ from admission_queue import (
     Lane,
     shed_retry_after,
 )
+
+__all__ = ["PRIORITY", "Lane", "shed_retry_after"]
 
 LOG_DIR = os.environ.get("OMNIROUTE_LOG_DIR", "/app/data/logs")
 BASELINE_FILE = os.path.join(os.path.dirname(__file__), "out", "baseline.json")
@@ -50,22 +52,23 @@ class _LoadState:
     in_shed: bool = False
 
 
-def _load_json(path: str, default: dict) -> dict:
+def _load_json(path: str, default: dict[str, Any]) -> dict[str, Any]:
     try:
         with open(path, "r") as f:
-            return json.load(f)
+            data: dict[str, Any] = json.load(f)
+            return data
     except (OSError, json.JSONDecodeError):
         return default
 
 
-def _save_json(path: str, data: dict) -> None:
+def _save_json(path: str, data: dict[str, Any]) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w") as f:
         json.dump(data, f, indent=2)
 
 
-def _derive_thresholds(baseline: dict) -> dict:
-    thresholds = {}
+def _derive_thresholds(baseline: dict[str, Any]) -> dict[str, Any]:
+    thresholds: dict[str, Any] = {}
     for key, val in baseline.items():
         if isinstance(val, (int, float)):
             thresholds[key] = int(val * 1.2)
@@ -87,9 +90,9 @@ def _find_log_files(log_dir: str) -> list[str]:
     return sorted(log_files)
 
 
-def _parse_stall_line(line: str) -> dict | None:
+def _parse_stall_line(line: str) -> dict[str, Any] | None:
     try:
-        data = json.loads(line)
+        data: dict[str, Any] = json.loads(line)
     except json.JSONDecodeError:
         return None
 
@@ -108,9 +111,9 @@ def _parse_stall_line(line: str) -> dict | None:
     }
 
 
-def _parse_heap_line(line: str) -> dict | None:
+def _parse_heap_line(line: str) -> dict[str, Any] | None:
     try:
-        data = json.loads(line)
+        data: dict[str, Any] = json.loads(line)
     except json.JSONDecodeError:
         return None
 
@@ -137,30 +140,32 @@ def _parse_heap_line(line: str) -> dict | None:
     return None
 
 
-def _read_stall_counts(log_files: list[str]) -> Counter:
-    counts = Counter()
+def _read_stall_counts(log_files: list[str]) -> Counter[str]:
+    counts: Counter[str] = Counter()
     for f in log_files:
         try:
-            for line in open(f, "r", errors="replace"):
-                parsed = _parse_stall_line(line)
-                if parsed:
-                    counts["event_loop_lag_ms"] += 1
-                    counts[f"stall_lag_{parsed['lag_ms']}ms"] += 1
+            with open(f, "r", errors="replace") as fh:
+                for line in fh:
+                    parsed = _parse_stall_line(line)
+                    if parsed:
+                        counts["event_loop_lag_ms"] += 1
+                        counts[f"stall_lag_{parsed['lag_ms']}ms"] += 1
         except OSError:
             continue
     return counts
 
 
-def _read_heap_counts(log_files: list[str]) -> Counter:
-    counts = Counter()
+def _read_heap_counts(log_files: list[str]) -> Counter[str]:
+    counts: Counter[str] = Counter()
     for f in log_files:
         try:
-            for line in open(f, "r", errors="replace"):
-                parsed = _parse_heap_line(line)
-                if parsed:
-                    counts["heap_events"] += 1
-                    ratio = parsed.get("cgroup_ratio", 0)
-                    counts[f"heap_ratio_{ratio}"] += 1
+            with open(f, "r", errors="replace") as fh:
+                for line in fh:
+                    parsed = _parse_heap_line(line)
+                    if parsed:
+                        counts["heap_events"] += 1
+                        ratio = parsed.get("cgroup_ratio", 0)
+                        counts[f"heap_ratio_{ratio}"] += 1
         except OSError:
             continue
     return counts
@@ -168,7 +173,10 @@ def _read_heap_counts(log_files: list[str]) -> Counter:
 
 def _proxy_shed(reason: str, retry_after_s: int) -> bool:
     if SHADOW_MODE:
-        print(f"[SHADOW] would shed proxy reason={reason} retry_after={retry_after_s}s", flush=True)
+        print(
+            f"[SHADOW] would shed proxy reason={reason} retry_after={retry_after_s}s",
+            flush=True,
+        )
         return True
 
     try:
@@ -178,29 +186,39 @@ def _proxy_shed(reason: str, retry_after_s: int) -> bool:
         resp = conn.getresponse()
         resp.read()
         conn.close()
-        print(f"[proxy] shed reason={reason} retry_after={retry_after_s}s -> {resp.status}", flush=True)
+        print(
+            f"[proxy] shed reason={reason} retry_after={retry_after_s}s -> {resp.status}",
+            flush=True,
+        )
         return True
-    except Exception as e:
-        print(f"[proxy shed error] {e}", flush=True)
+    except (OSError, http.client.HTTPException) as e:
+        print(f"[proxy shed error] {type(e).__name__}: {e}", flush=True)
         return False
 
 
 def _pacer_shed(reason: str, retry_after_s: int, klass: str = "probe") -> bool:
     if SHADOW_MODE:
-        print(f"[SHADOW] would shed pacer reason={reason} retry_after={retry_after_s}s", flush=True)
+        print(
+            f"[SHADOW] would shed pacer reason={reason} retry_after={retry_after_s}s",
+            flush=True,
+        )
         return True
 
     try:
         conn = http.client.HTTPConnection("127.0.0.1", 11240, timeout=10)
-        path = f"/shed?reason={reason}&retry_after={retry_after_s}&cause=router_load_guard&klass={klass}"
+        path = f"/shed?reason={reason}&retry_after={retry_after_s}"
+        path += "&cause=router_load_guard" f"&klass={klass}"
         conn.request("GET", path)
         resp = conn.getresponse()
         resp.read()
         conn.close()
-        print(f"[pacer] shed reason={reason} retry_after={retry_after_s}s -> {resp.status}", flush=True)
+        print(
+            f"[pacer] shed reason={reason} retry_after={retry_after_s}s -> {resp.status}",
+            flush=True,
+        )
         return True
-    except Exception as e:
-        print(f"[pacer shed error] {e}", flush=True)
+    except (OSError, http.client.HTTPException) as e:
+        print(f"[pacer shed error] {type(e).__name__}: {e}", flush=True)
         return False
 
 
@@ -212,7 +230,7 @@ def _decide_shed(
     state: _LoadState,
     stall_count: int,
     heap_ratio: float,
-    thresholds: dict,
+    thresholds: dict[str, Any],
     task_name: str,
 ) -> tuple[str | None, int, str]:
     stall_threshold = thresholds.get("event_loop_lag_ms", 5000)
@@ -260,7 +278,7 @@ def _decide_shed(
         return None, 0, "no-shed"
 
 
-def _build_baseline_first_24h() -> dict:
+def _build_baseline_first_24h() -> dict[str, Any]:
     log_files = _find_log_files(LOG_DIR)
     if not log_files:
         return {}
@@ -270,11 +288,11 @@ def _build_baseline_first_24h() -> dict:
 
     heap_ratios = [
         float(k.split("_")[-1])
-        for k in heap_counts.keys()
+        for k in heap_counts
         if k.startswith("heap_ratio_")
     ]
 
-    baseline = {
+    baseline: dict[str, Any] = {
         "event_loop_lag_ms": stall_counts.get("event_loop_lag_ms", 0),
         "cgroup_ratio_max": max(heap_ratios) if heap_ratios else 0.0,
     }
@@ -285,14 +303,14 @@ def _build_baseline_first_24h() -> dict:
 
 def _one_cycle(
     state: _LoadState,
-    thresholds: dict,
-    lanes: dict,
-    decision_log: list,
+    thresholds: dict[str, Any],
+    lanes: dict[str, Any],
+    decision_log: list[dict[str, Any]],
 ) -> None:
     log_files = _find_log_files(LOG_DIR)
     if not log_files:
         decision_log.append({
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp": datetime.now(UTC).isoformat(),
             "decision": "no-shed",
             "reason": "missing_log",
             "action": "alert_missing_omniroute_logs",
@@ -306,12 +324,12 @@ def _one_cycle(
     total_stall_count = stall_counts.get("event_loop_lag_ms", 0)
     heap_ratios = [
         float(k.split("_")[-1])
-        for k in heap_counts.keys()
+        for k in heap_counts
         if k.startswith("heap_ratio_")
     ]
     max_heap_ratio = max(heap_ratios) if heap_ratios else 0.0
 
-    now = datetime.now(timezone.utc).isoformat()
+    now = datetime.now(UTC).isoformat()
 
     shed_type, retry_after_s, why = _decide_shed(
         state, total_stall_count, max_heap_ratio, thresholds, "default_task"
@@ -395,7 +413,7 @@ def main() -> None:
     }
 
     state = _LoadState()
-    decision_log: list[dict] = []
+    decision_log: list[dict[str, Any]] = []
 
     while True:
         try:
@@ -409,8 +427,8 @@ def main() -> None:
         except KeyboardInterrupt:
             print("[router-load-guard] interrupted", flush=True)
             break
-        except Exception as e:
-            print(f"[router-load-guard] cycle error: {e}", flush=True)
+        except (OSError, ValueError, RuntimeError) as e:
+            print(f"[router-load-guard] cycle error: {type(e).__name__}: {e}", flush=True)
             import traceback
             traceback.print_exc(file=sys.stdout)
             time.sleep(30)

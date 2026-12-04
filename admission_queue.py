@@ -37,8 +37,8 @@ class Lane:
     decode_tps: float = 18.0
     cv: threading.Condition = field(default_factory=threading.Condition)
     busy: int = 0
-    heap: list = field(default_factory=list)
-    seq: itertools.count = field(default_factory=itertools.count)
+    heap: list[tuple[int, int, Ticket]] = field(default_factory=list)
+    seq: itertools.count[int] = field(default_factory=itertools.count)
     backlog_s: float = 0.0
     cool_until: float = 0.0
     fail_streak: int = 0
@@ -49,7 +49,9 @@ class Lane:
     def eta(self, own_cost: float) -> float:
         return self.backlog_s / max(1, self.slots) + own_cost
 
-    def learn(self, ptok: int, otok: int, ttfb_s: float, total_s: float, alpha: float = 0.2) -> None:
+    def learn(
+        self, ptok: int, otok: int, ttfb_s: float, total_s: float, alpha: float = 0.2,
+    ) -> None:
         if ptok > 200 and ttfb_s > 0.05:
             self.prefill_tps = (1 - alpha) * self.prefill_tps + alpha * (ptok / ttfb_s)
         dec = total_s - ttfb_s
@@ -93,12 +95,13 @@ class Budget:
     """NVIDIA fair-share: per-job token budget ledger on the shared key."""
 
     per_job_tokens: int
-    spent: dict = field(default_factory=dict)
+    spent: dict[str, int] = field(default_factory=dict)
     lock: threading.Lock = field(default_factory=threading.Lock)
 
     def over_budget(self, job_id: str, cost_tokens: int) -> bool:
         with self.lock:
-            return self.spent.get(job_id, 0) + cost_tokens > self.per_job_tokens
+            spent = self.spent.get(job_id, 0)
+            return bool(spent + cost_tokens > self.per_job_tokens)
 
     def charge(self, job_id: str, cost_tokens: int) -> None:
         with self.lock:
